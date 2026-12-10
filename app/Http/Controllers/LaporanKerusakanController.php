@@ -186,11 +186,43 @@ class LaporanKerusakanController extends Controller
             $validated['tanggal_selesai'] = null;
         }
 
+        if (empty($validated['nama_petugas']) && $request->user()) {
+            $validated['nama_petugas'] = $request->user()->name;
+        }
+
         $laporan->update($validated);
 
         return redirect()
             ->route('laporan.show', $laporan)
             ->with('success', 'Data laporan berhasil diperbarui.');
+    }
+
+    /**
+     * Quick status update handler from modal or inline form.
+     */
+    public function updateStatus(Request $request, LaporanKerusakan $laporan): RedirectResponse
+    {
+        $validated = $request->validate([
+            'status' => ['required', 'string', 'in:menunggu,proses,selesai,ditolak'],
+            'nama_petugas' => ['nullable', 'string', 'max:255'],
+            'catatan_petugas' => ['nullable', 'string'],
+        ]);
+
+        $data = [
+            'status' => $validated['status'],
+            'nama_petugas' => $validated['nama_petugas'] ?: ($laporan->nama_petugas ?: $request->user()?->name),
+            'catatan_petugas' => $validated['catatan_petugas'],
+        ];
+
+        if ($validated['status'] === 'selesai') {
+            $data['tanggal_selesai'] = now();
+        } elseif ($laporan->status === 'selesai' && $validated['status'] !== 'selesai') {
+            $data['tanggal_selesai'] = null;
+        }
+
+        $laporan->update($data);
+
+        return back()->with('success', "Status laporan {$laporan->kode_laporan} berhasil diperbarui menjadi: ".$laporan->status_label);
     }
 
     /**
@@ -231,6 +263,116 @@ class LaporanKerusakanController extends Controller
             'laporans' => $laporans,
             'filterLab' => $request->input('lab', 'Semua Lab'),
             'filterStatus' => $request->input('status', 'Semua Status'),
+        ]);
+    }
+
+    /**
+     * Display visual floor plan and PC desk layout for a lab.
+     */
+    public function denah(Request $request): View
+    {
+        $labs = LaporanKerusakan::listLaboratorium();
+        $selectedLab = $request->input('lab', $labs[0] ?? 'Lab Komputer RPL 1');
+
+        if (! in_array($selectedLab, $labs, true)) {
+            $selectedLab = $labs[0] ?? 'Lab Komputer RPL 1';
+        }
+
+        // Generate standard PC layout list: PC-01 to PC-30 (5 rows x 6 columns)
+        $totalPcs = 30;
+        $pcList = [];
+        for ($i = 1; $i <= $totalPcs; $i++) {
+            $pcList[] = 'PC-'.str_pad((string) $i, 2, '0', STR_PAD_LEFT);
+        }
+
+        // Get all reports for the selected lab
+        $reports = LaporanKerusakan::where('nama_lab', $selectedLab)
+            ->latest()
+            ->get();
+
+        // Map reports by PC number
+        $pcData = [];
+        foreach ($pcList as $pcCode) {
+            // Priority 1: Check active reports (menunggu or proses)
+            $activeReport = $reports->first(function ($item) use ($pcCode) {
+                return strtoupper(trim((string) $item->nomor_perangkat)) === $pcCode && in_array($item->status, ['menunggu', 'proses'], true);
+            });
+
+            // Priority 2: If no active, check most recent report (e.g. selesai or ditolak)
+            $targetReport = $activeReport ?? $reports->first(function ($item) use ($pcCode) {
+                return strtoupper(trim((string) $item->nomor_perangkat)) === $pcCode;
+            });
+
+            $status = 'normal';
+            $label = 'Normal / Siap Pakai';
+
+            if ($targetReport) {
+                if ($targetReport->status === 'menunggu') {
+                    $status = 'rusak';
+                    $label = 'Rusak / Menunggu';
+                } elseif ($targetReport->status === 'proses') {
+                    $status = 'proses';
+                    $label = 'Sedang Diperbaiki';
+                } elseif ($targetReport->status === 'selesai') {
+                    $status = 'selesai';
+                    $label = 'Sudah Diperbaiki';
+                }
+            }
+
+            $pcData[$pcCode] = [
+                'code' => $pcCode,
+                'status' => $status,
+                'label' => $label,
+                'report' => $targetReport,
+            ];
+        }
+
+        // Other lab facilities (Proyektor, Switch, AC)
+        $facilityNames = ['Proyektor Utama', 'Switch Rack 01', 'AC Ruang Lab'];
+        $facilityData = [];
+        foreach ($facilityNames as $facName) {
+            $facReport = $reports->first(function ($item) use ($facName) {
+                return str_contains(strtoupper((string) $item->nomor_perangkat), strtoupper($facName))
+                    || str_contains(strtoupper($facName), strtoupper((string) $item->nomor_perangkat));
+            });
+
+            $facStatus = 'normal';
+            if ($facReport) {
+                if ($facReport->status === 'menunggu') {
+                    $facStatus = 'rusak';
+                } elseif ($facReport->status === 'proses') {
+                    $facStatus = 'proses';
+                } elseif ($facReport->status === 'selesai') {
+                    $facStatus = 'selesai';
+                }
+            }
+
+            $facilityData[$facName] = [
+                'name' => $facName,
+                'status' => $facStatus,
+                'report' => $facReport,
+            ];
+        }
+
+        // Summary counts
+        $counts = [
+            'total' => $totalPcs,
+            'normal' => count(array_filter($pcData, fn ($p) => $p['status'] === 'normal')),
+            'rusak' => count(array_filter($pcData, fn ($p) => $p['status'] === 'rusak')),
+            'proses' => count(array_filter($pcData, fn ($p) => $p['status'] === 'proses')),
+            'selesai' => count(array_filter($pcData, fn ($p) => $p['status'] === 'selesai')),
+        ];
+
+        return view('laporan.denah', [
+            'labs' => $labs,
+            'selectedLab' => $selectedLab,
+            'pcData' => $pcData,
+            'facilityData' => $facilityData,
+            'counts' => $counts,
+            'perangkatList' => LaporanKerusakan::listPerangkat(),
+            'kategoriList' => LaporanKerusakan::listKategori(),
+            'urgensiList' => LaporanKerusakan::listUrgensi(),
+            'statusList' => LaporanKerusakan::listStatus(),
         ]);
     }
 }

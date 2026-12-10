@@ -65,6 +65,47 @@ class LaporanKerusakan extends Model
     }
 
     /**
+     * Predefined Labs list.
+     *
+     * @return list<string>
+     */
+    public static function listLaboratorium(): array
+    {
+        return [
+            'Lab Komputer RPL 1',
+            'Lab Komputer RPL 2',
+            'Lab Jaringan & TKJ',
+            'Lab Multimedia & Desain',
+            'Lab Pemrograman Web',
+            'Lab Hardware & IoT',
+        ];
+    }
+
+    /**
+     * Predefined Devices / PC numbers list grouped by category.
+     *
+     * @return array<string, list<string>>
+     */
+    public static function listPerangkat(): array
+    {
+        $pcs = [];
+        for ($i = 1; $i <= 30; $i++) {
+            $pcs[] = 'PC-'.str_pad((string) $i, 2, '0', STR_PAD_LEFT);
+        }
+
+        return [
+            'Komputer Lab (PC 01 - 30)' => $pcs,
+            'Fasilitas & Jaringan' => [
+                'Proyektor Utama',
+                'Switch Rack 01',
+                'Router Lab',
+                'AC Ruang Lab',
+                'Stop Kontak / Kelistrikan',
+            ],
+        ];
+    }
+
+    /**
      * Predefined Categories.
      *
      * @return array<string, string>
